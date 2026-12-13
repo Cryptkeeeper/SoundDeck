@@ -1204,8 +1204,21 @@ namespace SoundDeck
             }
         }
 
+        // True while Moonlight (Sunshine) or Steam Remote Play is streaming this PC to a TV: they make
+        // "Steam Streaming Speakers" the default output and send whatever plays there to the TV.
+        bool RemoteStreamActive()
+        {
+            string def = Audio.GetDefaultId(EDataFlow.Render);
+            var d = renderDevs.FirstOrDefault(x => x.Id == def);
+            return d != null && d.Name.IndexOf("Steam Streaming Speakers", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         void ApplyMixer()
         {
+            // While streaming to a TV, every app follows the stream instead of its channel's device
+            // (otherwise games keep playing on this PC's speakers and the TV is silent). Routing comes back
+            // on its own when the stream ends, because each app's routed device no longer matches.
+            bool remote = RemoteStreamActive();
             foreach (var s in lastSessions)
             {
                 string ch = ChannelFor(s.Exe);
@@ -1225,6 +1238,13 @@ namespace SoundDeck
 
                 string dev = Settings.Get("ch." + ch + ".dev", "");
                 string done;
+                if (remote)
+                {
+                    if (routed.TryGetValue(s.Pid, out done) && done == "remote") continue;
+                    Audio.SetAppOutput(s.Pid, ""); // follow the default device = the stream
+                    routed[s.Pid] = "remote";
+                    continue;
+                }
                 if (routed.TryGetValue(s.Pid, out done) && done == dev) continue;
                 string prev = Settings.Get("routed." + s.Exe, "");
                 if (dev != "" || prev != "")
