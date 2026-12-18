@@ -2306,6 +2306,7 @@ namespace SoundDeck
                     catch (System.Threading.AbandonedMutexException) { created = true; }
                 }
                 Updater.CleanupOld();
+                if (created) TimerResolution.Begin(); // 1 ms timer for the audio loops (see TimerResolution.cs)
                 if (!created)
                 {
                     MessageBox.Show("SoundDeck is already running. Look for its orange icon in the tray, near the clock.", "SoundDeck");

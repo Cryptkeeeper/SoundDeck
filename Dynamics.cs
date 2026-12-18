@@ -26,6 +26,44 @@ namespace SoundDeck
         int holdLeft;
         readonly bool report;
 
+        // Peak limiter after the compressor. The compressor's 8 ms attack lets the start of a loud sound through at
+        // full level and the makeup gain then lifts it, so a plosive or a loud word used to hit the hard clip at 0 dBFS
+        // (harsh crackle). The limiter looks 1 ms ahead and turns the gain down just in time instead; the hard clip
+        // below stays only as a last safety net. It adds 1 ms of delay, and only while the compressor is on.
+        const int LimLook = 48;                   // 1 ms lookahead at 48 kHz
+        const float LimCeiling = 0.95f;           // -0.45 dBFS
+        static readonly float limAtk = (float)Math.Exp(-1.0 / (Rate * 0.00025)); // gain falls in ~0.25 ms
+        static readonly float limRel = (float)Math.Exp(-1.0 / (Rate * 0.08));    // and recovers over ~80 ms
+        readonly float[] limAudio = new float[LimLook * 2];       // the audio, delayed by the lookahead
+        readonly float[] limNeed = new float[LimLook + 1];        // gain each of the last LimLook+1 sounds needs
+        int limAudioPos, limNeedPos;
+        float limGain = 1f;
+        bool limWasOn;
+
+        void LimiterReset()
+        {
+            Array.Clear(limAudio, 0, limAudio.Length);
+            for (int i = 0; i < limNeed.Length; i++) limNeed[i] = 1f;
+            limAudioPos = limNeedPos = 0; limGain = 1f;
+        }
+
+        // One stereo frame in, the frame from 1 ms ago out, with the gain already low enough for whatever is coming.
+        void Limit(ref float l, ref float r)
+        {
+            float pk = Math.Max(Math.Abs(l), Math.Abs(r));
+            limNeed[limNeedPos] = pk > LimCeiling ? LimCeiling / pk : 1f;
+            if (++limNeedPos == limNeed.Length) limNeedPos = 0;
+            float need = 1f;
+            for (int i = 0; i < limNeed.Length; i++) if (limNeed[i] < need) need = limNeed[i];
+            limGain = need < limGain ? need + (limGain - need) * limAtk : limGain + (need - limGain) * (1f - limRel);
+
+            int a = limAudioPos * 2;
+            float outL = limAudio[a], outR = limAudio[a + 1];
+            limAudio[a] = l; limAudio[a + 1] = r;
+            if (++limAudioPos == LimLook) limAudioPos = 0;
+            l = outL * limGain; r = outR * limGain;
+        }
+
         // report: this stream updates the live readouts (only the chat mic does, so they don't flicker).
         public Dynamics(bool report) { this.report = report; }
 
@@ -36,6 +74,7 @@ namespace SoundDeck
         public void Process(float[] buf, int frames)
         {
             bool gate = VoiceDynamics.GateOn, comp = VoiceDynamics.CompOn;
+            if (comp != limWasOn) { limWasOn = comp; LimiterReset(); } // a fresh start whenever the compressor is switched
             if (!gate && !comp) { gateGain = 1f; compGainDb = 0f; if (report) { VoiceDynamics.GateOpen = true; VoiceDynamics.GainReductionDb = 0f; } return; }
 
             float openLin = Lin(VoiceDynamics.GateThresholdDb), closeLin = Lin(VoiceDynamics.GateThresholdDb - 4f); // 4 dB hysteresis
@@ -79,6 +118,7 @@ namespace SoundDeck
                 }
 
                 l *= g; r *= g;
+                if (comp) Limit(ref l, ref r);
                 buf[i * 2] = l > 1f ? 1f : l < -1f ? -1f : l;
                 buf[i * 2 + 1] = r > 1f ? 1f : r < -1f ? -1f : r;
             }
