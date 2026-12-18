@@ -22,13 +22,16 @@ namespace SoundDeck
         readonly List<StreamWriter> clients = new List<StreamWriter>();
         readonly Dictionary<string, string> state = new Dictionary<string, string>();
 
-        public ControlServer(Action<string> onCommand) { this.onCommand = onCommand; }
+        readonly int port;
+
+        // port: only tests pass another one.
+        public ControlServer(Action<string> onCommand, int port = Port) { this.onCommand = onCommand; this.port = port; }
 
         public void Start()
         {
             try
             {
-                listener = new TcpListener(IPAddress.Loopback, Port);
+                listener = new TcpListener(IPAddress.Loopback, port);
                 listener.Start();
                 new Thread(AcceptLoop) { IsBackground = true, Name = "Control" }.Start();
             }
@@ -51,6 +54,10 @@ namespace SoundDeck
             try
             {
                 var s = c.GetStream();
+                // Publish() is called from the UI thread and writes while holding the lock. A client that stops reading
+                // (a hung plugin) would fill its socket buffer and block that write forever, freezing the window, so a
+                // write that can't finish in a second gives up and the client is dropped.
+                s.WriteTimeout = 1000;
                 w = new StreamWriter(s, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
                 lock (clients)
                 {
@@ -95,7 +102,13 @@ namespace SoundDeck
                 state[key] = line;
                 foreach (var w in clients.ToArray())
                 {
-                    try { w.WriteLine(line); } catch { clients.Remove(w); }
+                    try { w.WriteLine(line); }
+                    catch
+                    {
+                        // After a failed or timed-out write the connection is in an unknown state: close it so the plugin reconnects.
+                        clients.Remove(w);
+                        try { w.BaseStream.Close(); } catch { }
+                    }
                 }
             }
         }

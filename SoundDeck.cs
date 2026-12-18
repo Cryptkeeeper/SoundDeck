@@ -531,8 +531,13 @@ namespace SoundDeck
     {
         static Dictionary<string, string> d = new Dictionary<string, string>();
         static string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SoundDeck", "settings.txt");
-        static bool dirty;
+        static volatile bool dirty;
         public static bool Existed; // false on the very first run (fresh install)
+
+        // Settings is also read from helper threads (the update check reads the feed), and a Dictionary that is read while
+        // another thread writes can throw or even corrupt itself, so every access to it takes this lock.
+        static readonly object gate = new object();
+        static readonly object saveGate = new object(); // one save at a time (they share the .new file)
 
         public static void Load()
         {
@@ -542,10 +547,14 @@ namespace SoundDeck
                 if (!File.Exists(file)) file = path + ".bak"; // the last save was cut off: use the copy before it
                 if (!File.Exists(file)) return;
                 Existed = true;
-                foreach (var line in File.ReadAllLines(file))
+                var lines = File.ReadAllLines(file);
+                lock (gate)
                 {
-                    int i = line.IndexOf('=');
-                    if (i > 0) d[line.Substring(0, i)] = line.Substring(i + 1);
+                    foreach (var line in lines)
+                    {
+                        int i = line.IndexOf('=');
+                        if (i > 0) d[line.Substring(0, i)] = line.Substring(i + 1);
+                    }
                 }
             }
             catch { }
@@ -555,31 +564,41 @@ namespace SoundDeck
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                // Write a new file, then swap it in, so a crash or power cut mid-save can't wipe your settings.
-                string tmp = path + ".new";
-                File.WriteAllLines(tmp, d.Select(kv => kv.Key + "=" + kv.Value).ToArray());
-                if (!File.Exists(path)) File.Move(tmp, path);
-                else
+                string[] lines;
+                // Take a copy under the lock and clear "dirty" there, so a change made while the file is being written
+                // marks it dirty again and gets saved next time (it used to be wiped by the "dirty = false" after the write).
+                lock (gate) { lines = d.Select(kv => kv.Key + "=" + kv.Value).ToArray(); dirty = false; }
+                try
                 {
-                    try { File.Replace(tmp, path, path + ".bak", true); }
-                    catch (IOException) { File.Copy(tmp, path, true); File.Delete(tmp); } // e.g. a drive that can't swap files
+                    lock (saveGate)
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        // Write a new file, then swap it in, so a crash or power cut mid-save can't wipe your settings.
+                        string tmp = path + ".new";
+                        File.WriteAllLines(tmp, lines);
+                        if (!File.Exists(path)) File.Move(tmp, path);
+                        else
+                        {
+                            try { File.Replace(tmp, path, path + ".bak", true); }
+                            catch (IOException) { File.Copy(tmp, path, true); File.Delete(tmp); } // e.g. a drive that can't swap files
+                        }
+                    }
                 }
-                dirty = false;
+                catch { dirty = true; } // not saved: try again next time
             }
             catch { }
         }
 
         public static void SaveIfDirty() { if (dirty) Save(); }
 
-        public static string Get(string k, string def) { string v; return d.TryGetValue(k, out v) ? v : def; }
+        public static string Get(string k, string def) { string v; lock (gate) { return d.TryGetValue(k, out v) ? v : def; } }
         public static int GetInt(string k, int def) { int v; return int.TryParse(Get(k, null), out v) ? v : def; }
         public static bool GetBool(string k, bool def) { string v = Get(k, null); return v == null ? def : v == "1"; }
-        public static void Set(string k, string v) { string cur; if (d.TryGetValue(k, out cur) && cur == v) return; d[k] = v; dirty = true; }
+        public static void Set(string k, string v) { lock (gate) { string cur; if (d.TryGetValue(k, out cur) && cur == v) return; d[k] = v; dirty = true; } }
         public static void Set(string k, bool v) { Set(k, v ? "1" : "0"); }
         public static void Set(string k, int v) { Set(k, v.ToString(CultureInfo.InvariantCulture)); }
-        public static void Remove(string k) { if (d.Remove(k)) dirty = true; }
-        public static List<string> KeysStartingWith(string prefix) { return d.Keys.Where(k => k.StartsWith(prefix)).ToList(); }
+        public static void Remove(string k) { lock (gate) { if (d.Remove(k)) dirty = true; } }
+        public static List<string> KeysStartingWith(string prefix) { lock (gate) { return d.Keys.Where(k => k.StartsWith(prefix)).ToList(); } }
     }
 
     class DeviceItem

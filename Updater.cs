@@ -52,13 +52,19 @@ namespace SoundDeck
         // After an update the old exe is still closing for a moment, so keep trying for up to 30 seconds.
         public static void CleanupOld()
         {
-            string old = ExePath + ".old";
-            if (!File.Exists(old)) return;
+            string[] olds;
+            // SoundDeck.exe.old and any file an update moved aside. The development folder is the user's own, so there
+            // only the exe's own .old is touched.
+            try { olds = IsDevCopy ? new[] { ExePath + ".old" }.Where(File.Exists).ToArray() : Directory.GetFiles(Dir, "*.old"); } catch { return; }
+            if (olds.Length == 0) return;
             new Thread(() =>
             {
-                for (int i = 0; i < 30 && File.Exists(old); i++)
+                foreach (var old in olds)
                 {
-                    try { File.Delete(old); } catch { Thread.Sleep(1000); }
+                    for (int i = 0; i < 30 && File.Exists(old); i++)
+                    {
+                        try { File.Delete(old); } catch { Thread.Sleep(1000); }
+                    }
                 }
             }) { IsBackground = true }.Start();
         }
@@ -94,6 +100,9 @@ namespace SoundDeck
                 int i = line.IndexOf('=');
                 if (i > 0) d[line.Substring(0, i).Trim()] = line.Substring(i + 1).Trim();
             }
+            // A signed but incomplete update.txt used to fail with "The given key was not present in the dictionary".
+            foreach (var key in new[] { "version", "zip", "sha256" })
+                if (!d.ContainsKey(key) || d[key] == "") throw new Exception("the update information is missing its \"" + key + "\" line");
             var info = new UpdateInfo
             {
                 Version = new Version(d["version"]),
@@ -132,7 +141,21 @@ namespace SoundDeck
             {
                 string name = Path.GetFileName(f);
                 if (name.Equals("SoundDeck.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("plugin.zip", StringComparison.OrdinalIgnoreCase)) continue;
-                try { File.Copy(f, Path.Combine(Dir, name), true); } catch { }
+                string target = Path.Combine(Dir, name);
+                try { File.Copy(f, target, true); }
+                catch
+                {
+                    // A file SoundDeck has loaded (a DLL) can't be overwritten, but it can be renamed; the old copy is removed
+                    // at the next start (CleanupOld). Failing quietly here used to leave an old file next to the new exe.
+                    try
+                    {
+                        string aside = target + ".old";
+                        if (File.Exists(aside)) File.Delete(aside);
+                        File.Move(target, aside);
+                        File.Copy(f, target, true);
+                    }
+                    catch { }
+                }
             }
 
             // By now the new SoundDeck.exe is in place, so a problem with the Stream Deck plugin must not be reported

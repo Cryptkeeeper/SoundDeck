@@ -3,14 +3,14 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("SoundDeck")]
 [assembly: AssemblyProduct("SoundDeck")]
-[assembly: AssemblyVersion("1.9.10.0")]
-[assembly: AssemblyFileVersion("1.9.10.0")]
+[assembly: AssemblyVersion("1.9.11.0")]
+[assembly: AssemblyFileVersion("1.9.11.0")]
 
 namespace SoundDeck
 {
     static class AppVersion
     {
-        public const string Value = "1.9.10";
-        public const string Notes = "Fixed: with the compressor on, loud words and sudden loud sounds could crackle. A limiter now catches those peaks smoothly. It adds 1 ms of delay, and only while the compressor is on.|Improved: SoundDeck's audio loop was waking up about three times slower than intended on Windows, which could make your mic reach friends in uneven bursts. It now keeps a steady rhythm."; // shown in "What's new" after updating
+        public const string Value = "1.9.11";
+        public const string Notes = "Fixed: if the Stream Deck plugin stopped responding, SoundDeck's window could freeze. SoundDeck now lets go of a stuck plugin, and the keys reconnect on their own.|Fixed: in rare cases a setting could fail to save, or SoundDeck could hit an error, when it was checking for updates while you changed settings.|Improved: updates can now replace files SoundDeck is using, and if an update can't be read, SoundDeck says what's wrong instead of showing a confusing message."; // shown in "What's new" after updating
     }
 }
