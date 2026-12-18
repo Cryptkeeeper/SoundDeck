@@ -3,14 +3,14 @@ using System.Reflection;
 
 [assembly: AssemblyTitle("SoundDeck")]
 [assembly: AssemblyProduct("SoundDeck")]
-[assembly: AssemblyVersion("1.9.11.0")]
-[assembly: AssemblyFileVersion("1.9.11.0")]
+[assembly: AssemblyVersion("1.9.12.0")]
+[assembly: AssemblyFileVersion("1.9.12.0")]
 
 namespace SoundDeck
 {
     static class AppVersion
     {
-        public const string Value = "1.9.11";
-        public const string Notes = "Fixed: if the Stream Deck plugin stopped responding, SoundDeck's window could freeze. SoundDeck now lets go of a stuck plugin, and the keys reconnect on their own.|Fixed: in rare cases a setting could fail to save, or SoundDeck could hit an error, when it was checking for updates while you changed settings.|Improved: updates can now replace files SoundDeck is using, and if an update can't be read, SoundDeck says what's wrong instead of showing a confusing message."; // shown in "What's new" after updating
+        public const string Value = "1.9.12";
+        public const string Notes = "Fixed: if Stream Deck closed or the plugin crashed while you were holding a push-to-talk or bleep key, the key could stay stuck on (a live mic for friends, or a mic that stayed muted). SoundDeck now lets go of it.|Fixed: a bad burst of audio from a driver or app can no longer upset noise removal or echo removal.|Fixed: if SoundDeck hit a repeating error, it could fill your screen with error boxes. It now shows one at most once a minute.|Improved: the \"sound was going into your mic\" notice no longer repeats every second."; // shown in "What's new" after updating
     }
 }

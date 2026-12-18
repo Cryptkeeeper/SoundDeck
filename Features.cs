@@ -714,9 +714,15 @@ namespace SoundDeck
             if (real == null) return;
             Audio.SetDefault(real.Id);
             routed.Clear();
-            tray.ShowBalloonTip(8000, "Fixed: sound was going into your mic",
-                "Windows was playing everything into \"" + cur.Name + "\", so friends could hear it. SoundDeck switched your sound back to " + real.Name + ".", ToolTipIcon.Warning);
+            // If something keeps putting the cable back, this runs again every second: say it once in a while, not each time.
+            if ((DateTime.Now - lastGuardBalloon).TotalMinutes >= 10)
+            {
+                lastGuardBalloon = DateTime.Now;
+                tray.ShowBalloonTip(8000, "Fixed: sound was going into your mic",
+                    "Windows was playing everything into \"" + cur.Name + "\", so friends could hear it. SoundDeck switched your sound back to " + real.Name + ".", ToolTipIcon.Warning);
+            }
         }
+        DateTime lastGuardBalloon = DateTime.MinValue;
 
         void FillOutCombo(ComboBox cb, string key)
         {
@@ -890,15 +896,22 @@ namespace SoundDeck
                 {
                     var d = AudioFile.Load(path);
                     lock (soundCache) soundCache[path] = d;
-                    BeginInvoke(new Action(() => StartSound(d, slot)));
+                    PostToUi(() => StartSound(d, slot));
                 }
                 catch (Exception ex)
                 {
-                    BeginInvoke(new Action(() => { sbStatus.Text = "Couldn't play that file: " + ex.Message; sbStatus.ForeColor = Accent; }));
+                    PostToUi(() => { sbStatus.Text = "Couldn't play that file: " + ex.Message; sbStatus.ForeColor = Accent; });
                 }
             }) { IsBackground = true };
             t.SetApartmentState(ApartmentState.MTA);
             t.Start();
+        }
+
+        // From a background thread to the window. If SoundDeck is closing (or closed) while the file was loading, the
+        // window is gone and BeginInvoke would throw on that thread, which the crash handler reports as a fatal error.
+        void PostToUi(Action a)
+        {
+            try { if (IsHandleCreated && !IsDisposed) BeginInvoke(a); } catch { }
         }
 
         void StartSound(float[] data, int slot)

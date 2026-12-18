@@ -1062,6 +1062,13 @@ namespace SoundDeck
             {
                 try { if (IsHandleCreated) BeginInvoke(new Action(() => HandleCommand(cmd))); } catch { }
             });
+            // If the plugin goes away while a Stream Deck key is held (it crashed, Stream Deck closed, the connection
+            // dropped), the key's "up" never arrives. Without this, push to talk would stay held (a live mic for friends)
+            // and the bleep would keep bleeping until the key was pressed again.
+            control.ClientGone = () =>
+            {
+                try { if (IsHandleCreated) BeginInvoke(new Action(() => { pttDeckHeld = false; bleepDeckHeld = false; })); } catch { }
+            };
             control.Start();
             for (int i = 0; i < 4; i++) { PublishChannel(i); PublishOutput(i); }
             PublishDevices();
@@ -2287,21 +2294,34 @@ namespace SoundDeck
     static class Program
     {
         static bool crashShown;
+        static string lastCrashText;
+        static DateTime lastCrashAt = DateTime.MinValue, lastCrashDialog = DateTime.MinValue;
 
         // Writes %APPDATA%\SoundDeck\crash.log and tells the user, so a problem can be sent to whoever shared SoundDeck.
         static void Crash(Exception ex, bool fatal)
         {
             string log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SoundDeck", "crash.log");
+            string text = ex == null ? "unknown error" : ex.ToString();
+            // A problem in something that runs every second would otherwise log and pop up a dialog every second, filling
+            // the disk and burying the screen. The same error again within a minute is dropped; a different one is still
+            // logged, but only one dialog is shown a minute (the log has the rest).
+            if (!fatal)
+            {
+                if (text == lastCrashText && (DateTime.Now - lastCrashAt).TotalSeconds < 60) return;
+                lastCrashText = text; lastCrashAt = DateTime.Now;
+            }
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(log));
+                try { var fi = new FileInfo(log); if (fi.Exists && fi.Length > 256 * 1024) File.Delete(log); } catch { } // start over rather than grow forever
                 File.AppendAllText(log, "==== " + DateTime.Now + "  SoundDeck " + AppVersion.Value + "  Windows " + Environment.OSVersion.Version + (fatal ? "  (fatal)" : "") +
-                    "\r\n" + (ex == null ? "unknown error" : ex.ToString()) + "\r\n\r\n");
+                    "\r\n" + text + "\r\n\r\n");
             }
             catch { }
             // About to close: hand the Windows mic back to the real one first, so the user isn't left silent.
             if (fatal) { try { if (MainForm.Current != null) MainForm.Current.RestoreRealMic(); } catch { } }
             if (crashShown) return;
+            if (!fatal && (DateTime.Now - lastCrashDialog).TotalSeconds < 60) return;
             crashShown = true;
             try
             {
@@ -2309,7 +2329,8 @@ namespace SoundDeck
                     "\n\nDetails were saved to:\n" + log + "\n\nPlease send that file to whoever gave you SoundDeck.", "SoundDeck", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch { }
-            crashShown = fatal; // after a non-fatal error, show the next one too
+            lastCrashDialog = DateTime.Now;
+            crashShown = fatal; // after a non-fatal error a different one can be shown again (at most one a minute)
         }
 
         [STAThread]

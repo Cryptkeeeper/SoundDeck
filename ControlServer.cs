@@ -24,6 +24,10 @@ namespace SoundDeck
 
         readonly int port;
 
+        // Called (on the connection's own thread) after a real client has gone away, however it went: the plugin quit or
+        // crashed, Stream Deck closed, or a stuck connection was dropped. Held keys never get their "up" in that case.
+        public Action ClientGone;
+
         // port: only tests pass another one.
         public ControlServer(Action<string> onCommand, int port = Port) { this.onCommand = onCommand; this.port = port; }
 
@@ -51,6 +55,7 @@ namespace SoundDeck
         void Serve(TcpClient c)
         {
             StreamWriter w = null;
+            bool rejected = false;
             try
             {
                 var s = c.GetStream();
@@ -71,7 +76,7 @@ namespace SoundDeck
                 {
                     // A web page can make the browser send an HTTP request here, with commands hidden in its body.
                     // The plugin never speaks HTTP, so a connection that starts like one is dropped unread.
-                    if (first && LooksLikeHttp(cmd)) return;
+                    if (first && LooksLikeHttp(cmd)) { rejected = true; return; }
                     first = false;
                     if (cmd.Trim().Length > 0) onCommand(cmd.Trim());
                 }
@@ -81,6 +86,8 @@ namespace SoundDeck
             {
                 lock (clients) { if (w != null) clients.Remove(w); }
                 c.Close();
+                var gone = ClientGone;
+                if (w != null && !rejected && gone != null) { try { gone(); } catch { } }
             }
         }
 

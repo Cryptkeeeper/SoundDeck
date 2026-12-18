@@ -129,7 +129,13 @@ namespace SoundDeck
             for (int i = 0; i < samples; i++)
             {
                 if (count == buf.Length) { head = (head + 2) % buf.Length; count -= 2; }
-                buf[(head + count) % buf.Length] = tmp[i];
+                float v = tmp[i];
+                // A driver or an app can hand over NaN, Infinity or absurdly large values. Noise removal, echo removal and
+                // the limiter all keep running state, so one such sample would poison them (silence or garbage to friends)
+                // until they were restarted. Every captured sound passes here, so this is where it's cleaned up:
+                // NaN becomes silence, anything past +-16 (24 dB over full scale) is held there.
+                if (!(v >= -16f && v <= 16f)) v = v > 16f ? 16f : v < -16f ? -16f : 0f;
+                buf[(head + count) % buf.Length] = v;
                 count++;
             }
         }
