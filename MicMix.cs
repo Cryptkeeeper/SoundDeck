@@ -380,6 +380,15 @@ namespace SoundDeck
     {
         const int TargetFrames = MixFormat.Rate / 25; // 40 ms of latency
 
+        // Opening an app's capture can take a while (up to 3 s when it fails), so it happens on a helper thread and the
+        // finished streams are handed back through this queue; the mic loop never waits for it.
+        class OpenResult { public uint Pid; public CaptureStream Stream; }
+        class OpenQueue
+        {
+            public readonly System.Collections.Concurrent.ConcurrentQueue<OpenResult> Q = new System.Collections.Concurrent.ConcurrentQueue<OpenResult>();
+            public volatile bool Closed; // the engine has stopped: late results are discarded
+        }
+
         public volatile bool MediaOn;
         public volatile float MediaGain = 0.35f;
         public volatile float MicGain = 1f;
@@ -461,6 +470,7 @@ namespace SoundDeck
             var echoRefs = new List<EchoRef>();
             string[] echoOpen = null;
             bool echoWasOn = false;
+            var opened = new OpenQueue();             // app captures opened on helper threads, waiting to be picked up
             var clean = new Fifo();                   // the mic after echo removal, waiting for the cable
             var arrivedBuf = new float[4096];
             RenderStream monOut = null;
@@ -487,6 +497,9 @@ namespace SoundDeck
                 var streamMix = new float[MixFormat.Rate * 2];
                 var monBuf = new float[MixFormat.Rate * 2];
                 SourceSet applied = null;
+                var opening = new HashSet<uint>();            // apps being opened right now, on helper threads
+                var retryAt = new Dictionary<uint, int>();    // when to try an app again after it failed (Environment.TickCount)
+                var retryTries = new Dictionary<uint, int>(); // how many times in a row it has failed
                 var micGain = new Dictionary<uint, float>();
                 var streamGain = new Dictionary<uint, float>();
                 while (running)
@@ -508,8 +521,44 @@ namespace SoundDeck
                             uint pid = want.Pids[i];
                             micGain[pid] = want.Mic[i];
                             streamGain[pid] = streamId != null ? want.Stream[i] : 0f;
-                            if (sources.ContainsKey(pid)) continue;
-                            try { sources[pid] = CaptureStream.OpenProcess(pid); } catch { }
+                        }
+                        foreach (var k in retryAt.Keys.Where(x => !want.Pids.Contains(x)).ToList()) { retryAt.Remove(k); retryTries.Remove(k); }
+                    }
+
+                    // Apps that are wanted but not captured yet are opened on helper threads, and tried again (a little
+                    // later each time) if that fails, so a slow or failed open never holds up the mic or leaves an app out for good.
+                    OpenResult res;
+                    while (opened.Q.TryDequeue(out res))
+                    {
+                        opening.Remove(res.Pid);
+                        if (res.Stream == null)
+                        {
+                            int tries; retryTries.TryGetValue(res.Pid, out tries); retryTries[res.Pid] = ++tries;
+                            retryAt[res.Pid] = unchecked(Environment.TickCount + Math.Min(30000, 1000 * (1 << Math.Min(tries, 5))));
+                        }
+                        else if (applied != null && applied.Pids.Contains(res.Pid) && !sources.ContainsKey(res.Pid))
+                        {
+                            sources[res.Pid] = res.Stream;
+                            retryAt.Remove(res.Pid); retryTries.Remove(res.Pid);
+                        }
+                        else res.Stream.Dispose();
+                    }
+                    if (applied != null)
+                    {
+                        foreach (uint pid in applied.Pids)
+                        {
+                            if (sources.ContainsKey(pid) || opening.Contains(pid)) continue;
+                            int at;
+                            if (retryAt.TryGetValue(pid, out at) && unchecked(Environment.TickCount - at) < 0) continue;
+                            opening.Add(pid);
+                            uint target = pid;
+                            ThreadPool.QueueUserWorkItem(state =>
+                            {
+                                CaptureStream s = null;
+                                try { s = CaptureStream.OpenProcess(target); } catch { }
+                                if (opened.Closed) { if (s != null) s.Dispose(); return; }
+                                opened.Q.Enqueue(new OpenResult { Pid = target, Stream = s });
+                            });
                         }
                     }
 
@@ -529,7 +578,7 @@ namespace SoundDeck
                     foreach (var pid in sources.Keys.ToList())
                     {
                         try { sources[pid].Pump(); }
-                        catch { sources[pid].Dispose(); sources.Remove(pid); }
+                        catch { sources[pid].Dispose(); sources.Remove(pid); retryAt[pid] = unchecked(Environment.TickCount + 2000); } // reopened shortly if still wanted
                     }
                     foreach (var r in echoRefs.ToList())
                     {
@@ -647,6 +696,9 @@ namespace SoundDeck
             }
             finally
             {
+                opened.Closed = true;
+                OpenResult late;
+                while (opened.Q.TryDequeue(out late)) { if (late.Stream != null) late.Stream.Dispose(); }
                 foreach (var s in sources.Values) s.Dispose();
                 if (mic != null) mic.Dispose();
                 if (outp != null) outp.Dispose();

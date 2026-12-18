@@ -135,34 +135,66 @@ namespace SoundDeck
                 try { File.Copy(f, Path.Combine(Dir, name), true); } catch { }
             }
 
+            // By now the new SoundDeck.exe is in place, so a problem with the Stream Deck plugin must not be reported
+            // as a failed update (that left "Update failed" on screen with the new exe already swapped in).
             string pluginZip = Path.Combine(temp, "plugin.zip");
-            if (File.Exists(pluginZip)) UpdatePlugin(pluginZip, info.PluginVersion);
+            if (File.Exists(pluginZip)) { try { UpdatePlugin(pluginZip, info.PluginVersion); } catch { } }
             try { Directory.Delete(temp, true); } catch { }
         }
 
         // Replaces the Stream Deck plugin only if it's installed for this copy of SoundDeck and its version changed.
+        // The new plugin is unpacked next to the old one first, and the folders are swapped only once that worked, so a
+        // failure at any point leaves the old plugin in place. Stream Deck is started again whatever happens. Never throws.
         static void UpdatePlugin(string zip, string version)
         {
             string dest = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Elgato\StreamDeck\Plugins\com.sounddeck.controls.sdPlugin");
+            string stage = dest + ".new", old = dest + ".old"; // not named *.sdPlugin, so Stream Deck ignores them
             string pathFile = Path.Combine(dest, "sounddeck_path.txt");
-            if (!File.Exists(pathFile)) return;
-            if (!string.Equals(File.ReadAllText(pathFile).Trim(), ExePath, StringComparison.OrdinalIgnoreCase)) return;
+            string sdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Elgato\StreamDeck\StreamDeck.exe");
+            bool stopped = false, wasRunning = false;
             try
             {
-                string manifest = File.ReadAllText(Path.Combine(dest, "manifest.json"));
-                if (version != null && manifest.Contains("\"Version\": \"" + version + "\"")) return;
+                if (!File.Exists(pathFile)) return;
+                string keepPath = File.ReadAllText(pathFile);
+                if (!string.Equals(keepPath.Trim(), ExePath, StringComparison.OrdinalIgnoreCase)) return;
+                try
+                {
+                    string manifest = File.ReadAllText(Path.Combine(dest, "manifest.json"));
+                    if (version != null && manifest.Contains("\"Version\": \"" + version + "\"")) return;
+                }
+                catch { }
+
+                // Unpack the new plugin first; nothing is touched until this has worked.
+                if (Directory.Exists(stage)) Directory.Delete(stage, true);
+                using (var z = ZipFile.OpenRead(zip)) z.ExtractToDirectory(stage);
+                File.WriteAllText(Path.Combine(stage, "sounddeck_path.txt"), keepPath);
+
+                // Stream Deck and the plugin it started must be closed before the folder can be moved.
+                wasRunning = Process.GetProcessesByName("StreamDeck").Length > 0;
+                stopped = true;
+                foreach (var p in Process.GetProcessesByName("StreamDeck")) { try { p.Kill(); p.WaitForExit(5000); } catch { } }
+                foreach (var p in Process.GetProcessesByName("SoundDeckPlugin")) { try { p.Kill(); p.WaitForExit(3000); } catch { } }
+                Thread.Sleep(1500);
+
+                if (Directory.Exists(old)) { try { Directory.Delete(old, true); } catch { } }
+                bool moved = false;
+                for (int i = 0; i < 10 && !moved; i++)
+                {
+                    try { Directory.Move(dest, old); moved = true; }
+                    catch (IOException) { Thread.Sleep(500); }
+                    catch (UnauthorizedAccessException) { Thread.Sleep(500); }
+                }
+                if (!moved) return; // the old plugin is still in use: leave it as it is
+                try { Directory.Move(stage, dest); }
+                catch { try { Directory.Move(old, dest); } catch { } throw; }
+                try { Directory.Delete(old, true); } catch { }
             }
             catch { }
-
-            string sdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"Elgato\StreamDeck\StreamDeck.exe");
-            bool wasRunning = Process.GetProcessesByName("StreamDeck").Length > 0;
-            foreach (var p in Process.GetProcessesByName("StreamDeck")) { try { p.Kill(); p.WaitForExit(5000); } catch { } }
-            Thread.Sleep(1500);
-            string keepPath = File.ReadAllText(pathFile);
-            Directory.Delete(dest, true);
-            using (var z = ZipFile.OpenRead(zip)) z.ExtractToDirectory(dest);
-            File.WriteAllText(pathFile, keepPath);
-            if (wasRunning && File.Exists(sdExe)) Process.Start(sdExe);
+            finally
+            {
+                try { if (Directory.Exists(stage)) Directory.Delete(stage, true); } catch { }
+                try { if (stopped && wasRunning && File.Exists(sdExe)) Process.Start(sdExe); } catch { }
+            }
         }
     }
 
